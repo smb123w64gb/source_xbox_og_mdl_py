@@ -28,7 +28,7 @@ from .binary_utils import (
 
 MDL_MAGIC = b"IDST"
 MDL_PC_VERSION = 44
-MDL_PC_SUPPORTED_VERSIONS = (44, 45, 46, 48)
+MDL_PC_SUPPORTED_VERSIONS = (44, 45, 46, 48, 49)
 MDL_XBOX_VERSION = 47
 
 Vec3 = Tuple[float, float, float]
@@ -550,7 +550,7 @@ def _parse_mdl_pc(data: bytes) -> _MdlIR:
         raise ValueError("Invalid PC MDL")
     version, checksum = struct.unpack_from("<iI", data, 4)
     if version not in MDL_PC_SUPPORTED_VERSIONS:
-        raise ValueError(f"Expected PC MDL v44..v48, got v{version}")
+        raise ValueError(f"Expected PC MDL v44..v49, got v{version}")
     name = data[12:76].split(b"\x00", 1)[0].decode("latin-1", errors="replace")
     eyepos = struct.unpack_from("<3f", data, 0x50)
     illumpos = struct.unpack_from("<3f", data, 0x5C)
