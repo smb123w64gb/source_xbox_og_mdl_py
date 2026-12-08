@@ -11,6 +11,7 @@ from .mdl_convert import _parse_mdl_pc, _parse_mdl_xbox, pc_mdl_to_xbox, xbox_md
 from .mdl_v47 import StudioHdrV47
 from .phx import PhxFile, phx_to_phy, phy_to_phx
 from .textures import convert_model_materials
+from .vpk import VpkFileSystem
 from .vtx_convert import pc_vtx_to_xbox, xbox_vtx_to_pc
 from .vtx_xbox import XboxVtxFile
 from .vvd import VvdFile
@@ -160,24 +161,62 @@ def cmd_validate(root: Path) -> int:
     return 0 if not (mdl_err or vvd_err or vtx_err or ani_err or phx_err or cross_err) else 1
 
 
+def cmd_vpk_list(sources: List[Path], pattern: str = "models/*.mdl", limit: int = 100) -> int:
+    vfs = VpkFileSystem(sources)
+    matches = vfs.list_files(pattern)
+    print(f"Found {len(matches)} matches for '{pattern}' across {len(vfs.archives)} VPK(s):")
+    for m in matches[:limit]:
+        print(f"  {m}")
+    if len(matches) > limit:
+        print(f"  ... ({len(matches) - limit} more; pass --limit to show more)")
+    return 0
+
+
 def cmd_convert(
-    src_mdl: Path,
+    src_mdl: Path | str,
     out_dir: Path,
     to_xbox: bool,
     materials_root: Path | None = None,
     materials_out: Path | None = None,
     maretf_path: Path | None = None,
+    vpk_sources: List[Path] | None = None,
 ) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = src_mdl.stem
+    vfs = VpkFileSystem(vpk_sources) if vpk_sources else None
 
-    raw_mdl = src_mdl.read_bytes()
+    if vfs is not None:
+        rel_str = str(src_mdl).replace("\\", "/").lstrip("/")
+        if not vfs.exists(rel_str) and vfs.exists(f"models/{rel_str}"):
+            rel_str = f"models/{rel_str}"
+        if not vfs.exists(rel_str):
+            raise FileNotFoundError(f"Model not found in VPK/game-dir: {rel_str}")
+        rel_base = rel_str[:-4] if rel_str.lower().endswith(".mdl") else rel_str
+        stem = Path(rel_str).stem
+
+        def _exists(ext: str) -> bool:
+            return vfs.exists(f"{rel_base}{ext}")
+
+        def _read(ext: str) -> bytes:
+            return vfs.read_bytes(f"{rel_base}{ext}")
+
+        raw_mdl = vfs.read_bytes(rel_str)
+    else:
+        src_p = Path(src_mdl)
+        stem = src_p.stem
+
+        def _exists(ext: str) -> bool:
+            return src_p.with_suffix(ext).exists()
+
+        def _read(ext: str) -> bytes:
+            return src_p.with_suffix(ext).read_bytes()
+
+        raw_mdl = src_p.read_bytes()
+
     mdl_ir = _parse_mdl_pc(raw_mdl) if to_xbox else _parse_mdl_xbox(raw_mdl)
     override_animblocks = None
 
-    src_ani = src_mdl.with_suffix(".ani")
-    if src_ani.exists():
-        raw_ani = src_ani.read_bytes()
+    if _exists(".ani"):
+        raw_ani = _read(".ani")
         out_ani, override_animblocks = convert_ani_bytes(raw_ani, mdl_ir.animblocks, to_xbox=to_xbox)
         dst_ani = out_dir / f"{stem}.ani"
         dst_ani.write_bytes(out_ani)
@@ -192,50 +231,43 @@ def cmd_convert(
     dst_mdl.write_bytes(out_mdl)
     print(f"Wrote {dst_mdl} ({len(raw_mdl)} -> {len(out_mdl)} bytes)")
 
-    src_vvd = src_mdl.with_suffix(".vvd")
-    if src_vvd.exists():
-        raw_vvd = src_vvd.read_bytes()
+    if _exists(".vvd"):
+        raw_vvd = _read(".vvd")
         out_vvd = pc_vvd_to_xbox(raw_vvd) if to_xbox else xbox_vvd_to_pc(raw_vvd)
         dst_vvd = out_dir / f"{stem}.vvd"
         dst_vvd.write_bytes(out_vvd)
         print(f"Wrote {dst_vvd} ({len(raw_vvd)} -> {len(out_vvd)} bytes)")
 
     if to_xbox:
-        src_vtx = next(
-            (src_mdl.with_suffix(ext) for ext in (".dx80.vtx", ".dx90.vtx", ".sw.vtx") if src_mdl.with_suffix(ext).exists()),
-            None,
-        )
-        if src_vtx:
-            raw_vtx = src_vtx.read_bytes()
+        vtx_ext = next((ext for ext in (".dx80.vtx", ".dx90.vtx", ".sw.vtx") if _exists(ext)), None)
+        if vtx_ext:
+            raw_vtx = _read(vtx_ext)
             out_vtx = pc_vtx_to_xbox(raw_vtx)
             dst_vtx = out_dir / f"{stem}.xbox.vtx"
             dst_vtx.write_bytes(out_vtx)
             print(f"Wrote {dst_vtx} ({len(raw_vtx)} -> {len(out_vtx)} bytes)")
-        src_phy = src_mdl.with_suffix(".phy")
-        if src_phy.exists():
-            raw_phy = src_phy.read_bytes()
+        if _exists(".phy"):
+            raw_phy = _read(".phy")
             out_phx = phy_to_phx(raw_phy)
             dst_phx = out_dir / f"{stem}.phx"
             dst_phx.write_bytes(out_phx)
             print(f"Wrote {dst_phx} ({len(raw_phy)} -> {len(out_phx)} bytes)")
     else:
-        src_vtx = src_mdl.with_suffix(".xbox.vtx")
-        if src_vtx.exists():
-            raw_vtx = src_vtx.read_bytes()
+        if _exists(".xbox.vtx"):
+            raw_vtx = _read(".xbox.vtx")
             out_vtx = xbox_vtx_to_pc(raw_vtx)
             for ext in (".dx80.vtx", ".dx90.vtx"):
                 dst_vtx = out_dir / f"{stem}{ext}"
                 dst_vtx.write_bytes(out_vtx)
                 print(f"Wrote {dst_vtx} ({len(raw_vtx)} -> {len(out_vtx)} bytes)")
-        src_phx = src_mdl.with_suffix(".phx")
-        if src_phx.exists():
-            raw_phx = src_phx.read_bytes()
+        if _exists(".phx"):
+            raw_phx = _read(".phx")
             out_phy = phx_to_phy(raw_phx)
             dst_phy = out_dir / f"{stem}.phy"
             dst_phy.write_bytes(out_phy)
             print(f"Wrote {dst_phy} ({len(raw_phx)} -> {len(out_phy)} bytes)")
 
-    if materials_root is not None:
+    if materials_root is not None or (vfs is not None and materials_out is not None):
         dst_mat = materials_out if materials_out is not None else (out_dir / "materials")
         n_vmt, n_tex = convert_model_materials(
             [t.name for t in mdl_ir.textures],
@@ -244,6 +276,7 @@ def cmd_convert(
             dst_mat,
             to_xbox=to_xbox,
             maretf_path=maretf_path,
+            vpk_fs=vfs,
         )
         print(f"Materials: converted {n_vmt} .vmt and {n_tex} textures via MareTF -> {dst_mat}")
     return 0
@@ -267,17 +300,25 @@ def main(argv: List[str] | None = None) -> int:
     p_x2p.add_argument("--maretf", type=Path, default=None, help="Path to maretf.exe (or set MARETF_PATH env var)")
 
     p_p2x = sub.add_parser("pc2xbox", help="Convert a PC v44-v48 model bundle (.mdl/.vvd/.dx80.vtx/.ani/.phy) to Xbox v47")
-    p_p2x.add_argument("mdl", type=Path)
+    p_p2x.add_argument("mdl", type=str, help="Path to loose .mdl, or relative VPK path (e.g. models/buildables/sentry1.mdl) when using --vpk")
     p_p2x.add_argument("-o", "--out-dir", type=Path, required=True)
+    p_p2x.add_argument("--vpk", type=Path, action="append", default=None, help="Game directory (auto-mounts *_dir.vpk) or explicit *_dir.vpk file (repeatable)")
     p_p2x.add_argument("--materials-root", type=Path, default=None, help="Source PC materials/ root to convert .vmt/.vtf")
     p_p2x.add_argument("--materials-out", type=Path, default=None, help="Output Xbox materials/ root (default: <out-dir>/materials)")
     p_p2x.add_argument("--maretf", type=Path, default=None, help="Path to maretf.exe (or set MARETF_PATH env var)")
+
+    p_vl = sub.add_parser("vpk-list", help="List files inside a Steam game dir's *_dir.vpk archives")
+    p_vl.add_argument("source", type=Path, nargs="+", help="Game directory or *_dir.vpk file(s)")
+    p_vl.add_argument("-p", "--pattern", default="models/*.mdl", help="Glob filter (default: models/*.mdl)")
+    p_vl.add_argument("--limit", type=int, default=100)
 
     args = parser.parse_args(argv)
     if args.cmd == "inspect":
         return cmd_inspect(args.path)
     if args.cmd == "validate":
         return cmd_validate(args.root)
+    if args.cmd == "vpk-list":
+        return cmd_vpk_list(args.source, pattern=args.pattern, limit=args.limit)
     if args.cmd == "xbox2pc":
         return cmd_convert(args.mdl, args.out_dir, to_xbox=False, materials_root=args.materials_root, materials_out=args.materials_out, maretf_path=args.maretf)
-    return cmd_convert(args.mdl, args.out_dir, to_xbox=True, materials_root=args.materials_root, materials_out=args.materials_out, maretf_path=args.maretf)
+    return cmd_convert(args.mdl, args.out_dir, to_xbox=True, materials_root=args.materials_root, materials_out=args.materials_out, maretf_path=args.maretf, vpk_sources=args.vpk)

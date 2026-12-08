@@ -43,6 +43,7 @@ source_xbox_og_py/
 │   ├── ani.py                   # .ani (IDAG v47 <-> v44) parser & converter
 │   ├── phx.py                   # .phx <-> .phy (VPHY + CPackedPhysicsDescription) parser & converter
 │   ├── textures.py              # MareTF .vtf <-> .xtf texture & .vmt material pipeline
+│   ├── vpk.py                   # Pure-stdlib Valve VPK (v1 & v2) reader & unified VpkFileSystem
 │   ├── vvd.py                   # VVD v4 parser
 │   ├── vvd_convert.py           # Bidirectional Xbox <-> PC VVD converter
 │   ├── vtx_xbox.py              # .xbox.vtx v7 parser
@@ -80,6 +81,18 @@ set MARETF_PATH=C:\Program Files\MareTF\maretf.exe
 
 python -m source_xbox_og pc2xbox "path\to\metal_box.mdl" -o out_xbox\models\props ^
     --materials-root "path\to\materials" ^
+    --materials-out "out_xbox\materials"
+```
+
+### Convert directly from Steam VPKs (no extraction needed — e.g. TF2, Portal, HL2, CS:S)
+```bash
+# Browse models inside a game folder's *_dir.vpk archives
+python -m source_xbox_og vpk-list "D:\SteamLibrary\steamapps\common\Team Fortress 2\tf" -p "models/buildables/*.mdl"
+
+# Convert a model + all referenced .vmt/.vtf textures straight from VPKs
+python -m source_xbox_og pc2xbox "models/buildables/sentry1.mdl" ^
+    --vpk "D:\SteamLibrary\steamapps\common\Team Fortress 2\tf" ^
+    -o "out_xbox\models\buildables" ^
     --materials-out "out_xbox\materials"
 ```
 

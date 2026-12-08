@@ -6,8 +6,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Iterable, List, Set, Tuple
+from typing import TYPE_CHECKING, Iterable, List, Set, Tuple
+
+if TYPE_CHECKING:
+    from .vpk import VpkFileSystem
 
 DEFAULT_MARETF_PATHS = (
     Path(r"C:\Program Files\MareTF\maretf.exe"),
@@ -139,16 +143,20 @@ def extract_vmt_texture_refs(vmt_text: str) -> List[str]:
 def convert_model_materials(
     textures: Iterable[str],
     cdtextures: Iterable[str],
-    src_materials_root: str | Path,
+    src_materials_root: str | Path | None,
     dst_materials_root: str | Path,
     to_xbox: bool,
     maretf_path: str | Path | None = None,
+    vpk_fs: "VpkFileSystem | None" = None,
 ) -> Tuple[int, int]:
     """Copy/sanitize .vmt files and convert all referenced .vtf <-> .xtf textures via MareTF.
 
+    Supports reading from a loose ``src_materials_root`` directory and/or a mounted
+    ``VpkFileSystem`` (without extracting VPKs).
+
     Returns (vmt_count, tex_count).
     """
-    src_root = Path(src_materials_root)
+    src_root = Path(src_materials_root) if src_materials_root is not None else None
     dst_root = Path(dst_materials_root)
     cd_list = [c.replace("\\", "/").strip("/") for c in cdtextures] or [""]
     src_ext = ".vtf" if to_xbox else ".xtf"
@@ -157,35 +165,58 @@ def convert_model_materials(
     vmt_count = 0
     tex_done: Set[str] = set()
 
-    for tex_name in textures:
-        tex_clean = tex_name.replace("\\", "/").strip("/")
-        if not tex_clean:
-            continue
-        found_rel: Path | None = None
-        for cd in cd_list:
-            rel = Path(cd) / f"{tex_clean}.vmt" if cd else Path(f"{tex_clean}.vmt")
-            if (src_root / rel).is_file():
-                found_rel = rel
-                break
-        if found_rel is None:
-            continue
+    def _read_mat_bytes(rel_posix: str) -> bytes | None:
+        if src_root is not None:
+            cand = src_root / rel_posix
+            if cand.is_file():
+                return cand.read_bytes()
+        if vpk_fs is not None:
+            vpk_rel = f"materials/{rel_posix.lstrip('/')}"
+            if vpk_fs.exists(vpk_rel):
+                return vpk_fs.read_bytes(vpk_rel)
+        return None
 
-        vmt_raw = (src_root / found_rel).read_text(encoding="latin-1", errors="replace")
-        vmt_out = sanitize_vmt_for_xbox(vmt_raw) if to_xbox else vmt_raw
-        dst_vmt = dst_root / found_rel
-        dst_vmt.parent.mkdir(parents=True, exist_ok=True)
-        dst_vmt.write_text(vmt_out, encoding="latin-1")
-        vmt_count += 1
+    with tempfile.TemporaryDirectory(prefix="source_xbox_og_vpk_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for tex_name in textures:
+            tex_clean = tex_name.replace("\\", "/").strip("/")
+            if not tex_clean:
+                continue
+            found_rel: str | None = None
+            vmt_bytes: bytes | None = None
+            for cd in cd_list:
+                rel = f"{cd}/{tex_clean}.vmt" if cd else f"{tex_clean}.vmt"
+                data = _read_mat_bytes(rel)
+                if data is not None:
+                    found_rel = rel
+                    vmt_bytes = data
+                    break
+            if found_rel is None or vmt_bytes is None:
+                continue
 
-        for ref in extract_vmt_texture_refs(vmt_out):
-            key = ref.lower()
-            if key in tex_done:
-                continue
-            src_t = src_root / f"{ref}{src_ext}"
-            if not src_t.is_file():
-                continue
-            dst_t = dst_root / f"{ref}{dst_ext}"
-            convert_texture_with_maretf(src_t, dst_t, to_xbox=to_xbox, maretf_path=maretf_path)
-            tex_done.add(key)
+            vmt_raw = vmt_bytes.decode("latin-1", errors="replace")
+            vmt_out = sanitize_vmt_for_xbox(vmt_raw) if to_xbox else vmt_raw
+            dst_vmt = dst_root / found_rel
+            dst_vmt.parent.mkdir(parents=True, exist_ok=True)
+            dst_vmt.write_text(vmt_out, encoding="latin-1")
+            vmt_count += 1
+
+            for ref in extract_vmt_texture_refs(vmt_out):
+                key = ref.lower()
+                if key in tex_done:
+                    continue
+                src_path: Path | None = None
+                if src_root is not None and (src_root / f"{ref}{src_ext}").is_file():
+                    src_path = src_root / f"{ref}{src_ext}"
+                elif vpk_fs is not None and vpk_fs.exists(f"materials/{ref}{src_ext}"):
+                    tmp_t = tmp_root / f"{ref}{src_ext}"
+                    tmp_t.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_t.write_bytes(vpk_fs.read_bytes(f"materials/{ref}{src_ext}"))
+                    src_path = tmp_t
+                if src_path is None:
+                    continue
+                dst_t = dst_root / f"{ref}{dst_ext}"
+                convert_texture_with_maretf(src_path, dst_t, to_xbox=to_xbox, maretf_path=maretf_path)
+                tex_done.add(key)
 
     return vmt_count, len(tex_done)
