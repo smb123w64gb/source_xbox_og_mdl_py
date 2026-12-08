@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "source-xbox-og"
+version = "0.1.0"
+description = "Parsers and tools for Half-Life 2 (Original Xbox) Source Engine MDL v47 / VVD / VTX model formats"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+source-xbox-og = "source_xbox_og.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["source_xbox_og*"]
