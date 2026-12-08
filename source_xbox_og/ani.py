@@ -42,7 +42,7 @@ class AniFile:
             if length != len(data):
                 raise ValueError(f"Xbox ANI length mismatch: header={length}, file={len(data)}")
             return cls(version=version, checksum=checksum, length=length, is_xbox=True)
-        if version == ANI_PC_VERSION:
+        if version in (44, 45, 46, 48, 49):
             return cls(version=version, checksum=checksum, length=len(data), is_xbox=False)
         raise ValueError(f"Unsupported ANI version {version}")
 
