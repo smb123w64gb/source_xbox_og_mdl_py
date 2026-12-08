@@ -197,21 +197,55 @@ def _parse_vtx(data: bytes, is_xbox: bool) -> _VtxIR:
     return ir
 
 
-def _split_xbox_stripgroups(strip_groups: List[_StripGroupData], max_indices: int = 30000) -> List[_StripGroupData]:
-    """Split any StripGroup exceeding Xbox's signed int16 limit (32767 verts/indices) into valid chunks."""
+def _split_xbox_stripgroups(
+    strip_groups: List[_StripGroupData], max_indices: int = 30000, max_bones: int = 47
+) -> List[_StripGroupData]:
+    """Split any StripGroup exceeding Xbox's signed int16 limit (32767 verts/indices)
+    or NV2A's 47-bone hardware skinning limit into valid chunks."""
     out: List[_StripGroupData] = []
     for sg in strip_groups:
-        if sg.num_verts <= 32767 and sg.num_indices <= 32766:
+        needs_bone_split = any(
+            len(st.bone_state_changes) > max_bones
+            or any(hw >= max_bones for hw, _ in st.bone_state_changes)
+            for st in sg.strips
+        )
+        if sg.num_verts <= 32767 and sg.num_indices <= 32766 and not needs_bone_split:
             out.append(sg)
             continue
+
         all_indices = struct.unpack_from(f"<{sg.num_indices}H", sg.indices_raw, 0)
         for st in sg.strips:
             st_indices = all_indices[st.index_offset : st.index_offset + st.num_indices]
-            step = (max_indices // 3) * 3
-            for start in range(0, len(st_indices), step):
-                chunk_idx = st_indices[start : start + step]
-                if not chunk_idx:
-                    continue
+            hw_to_bone = {hw: bid for hw, bid in st.bone_state_changes}
+
+            # Partition triangles greedily into chunks with <= max_indices and <= max_bones distinct bones
+            chunks: List[Tuple[List[int], Dict[int, int]]] = []  # (tri_indices, {orig_bone: new_hw})
+            cur_idx: List[int] = []
+            cur_bones: Dict[int, int] = {}
+
+            def _vert_bones(vi: int) -> List[int]:
+                off = vi * 9
+                nb = sg.verts_raw[off + 3]
+                return [hw_to_bone.get(sg.verts_raw[off + 6 + k], sg.verts_raw[off + 6 + k]) for k in range(min(nb, 3))]
+
+            step_max = (max_indices // 3) * 3
+            for t in range(0, len(st_indices) - 2, 3):
+                i0, i1, i2 = st_indices[t], st_indices[t + 1], st_indices[t + 2]
+                tri_b = set(_vert_bones(i0)) | set(_vert_bones(i1)) | set(_vert_bones(i2))
+                new_b = [b for b in tri_b if b not in cur_bones]
+                if cur_idx and (len(cur_idx) + 3 > step_max or len(cur_bones) + len(new_b) > max_bones):
+                    chunks.append((cur_idx, cur_bones))
+                    cur_idx = []
+                    cur_bones = {}
+                    new_b = list(tri_b)
+                for b in new_b:
+                    if b not in cur_bones:
+                        cur_bones[b] = len(cur_bones)
+                cur_idx.extend((i0, i1, i2))
+            if cur_idx:
+                chunks.append((cur_idx, cur_bones))
+
+            for chunk_idx, bone_to_hw in chunks:
                 remap: dict[int, int] = {}
                 new_verts = bytearray()
                 new_indices: List[int] = []
@@ -220,10 +254,21 @@ def _split_xbox_stripgroups(strip_groups: List[_StripGroupData], max_indices: in
                     if new_vi is None:
                         new_vi = len(remap)
                         remap[old_vi] = new_vi
-                        new_verts.extend(sg.verts_raw[old_vi * 9 : (old_vi + 1) * 9])
+                        vbytes = bytearray(sg.verts_raw[old_vi * 9 : (old_vi + 1) * 9])
+                        if needs_bone_split:
+                            nb = min(vbytes[3], 3)
+                            for k in range(nb):
+                                orig_b = hw_to_bone.get(vbytes[6 + k], vbytes[6 + k])
+                                vbytes[6 + k] = bone_to_hw.get(orig_b, 0) & 0xFF
+                        new_verts.extend(vbytes)
                     new_indices.append(new_vi)
                 new_nv = len(remap)
                 new_ni = len(new_indices)
+                new_bsc = (
+                    [(hw, orig_b) for orig_b, hw in sorted(bone_to_hw.items(), key=lambda kv: kv[1])]
+                    if needs_bone_split
+                    else list(st.bone_state_changes)
+                )
                 new_st = _StripData(
                     num_indices=new_ni,
                     index_offset=0,
@@ -231,7 +276,7 @@ def _split_xbox_stripgroups(strip_groups: List[_StripGroupData], max_indices: in
                     vert_offset=0,
                     num_bones=st.num_bones,
                     flags=st.flags,
-                    bone_state_changes=list(st.bone_state_changes),
+                    bone_state_changes=new_bsc,
                 )
                 out.append(
                     _StripGroupData(

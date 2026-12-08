@@ -164,7 +164,7 @@ class _FlexRuleIR:
 class _IKChainIR:
     name: str
     linktype: int
-    links_raw: List[bytes] = field(default_factory=list)  # 28B on PC / 16B on Xbox
+    links: List[Tuple[int, Vec3]] = field(default_factory=list)  # (bone, kneeDir)
 
 
 @dataclass
@@ -251,6 +251,7 @@ class _MdlIR:
     flexdescs: List[str] = field(default_factory=list)
     flexcontrollers: List[_FlexControllerIR] = field(default_factory=list)
     flexrules: List[_FlexRuleIR] = field(default_factory=list)
+    ikchains: List[_IKChainIR] = field(default_factory=list)
     iklocks: List[_IKLockIR] = field(default_factory=list)
     mouths: List[_MouthIR] = field(default_factory=list)
     poseparams: List[_PoseParamIR] = field(default_factory=list)
@@ -305,6 +306,7 @@ def _parse_mdl_xbox(data: bytes) -> _MdlIR:
     numflexdesc, flexdescindex = unpack_8_24(struct.unpack_from("<I", data, 0x7C)[0])
     numflexctrl, flexctrlindex = unpack_8_24(struct.unpack_from("<I", data, 0x80)[0])
     numflexrules, flexruleindex = unpack_8_24(struct.unpack_from("<I", data, 0x84)[0])
+    numikchains, ikchainindex = unpack_8_24(struct.unpack_from("<I", data, 0x88)[0])
     nummouths, mouthindex = unpack_8_24(struct.unpack_from("<I", data, 0x8C)[0])
     numposeparams, poseparamindex = unpack_8_24(struct.unpack_from("<I", data, 0x90)[0])
     surfacepropindex, keyvalueindex, keyvaluesize = struct.unpack_from("<iii", data, 0x94)
@@ -480,6 +482,15 @@ def _parse_mdl_xbox(data: bytes) -> _MdlIR:
         ops = [struct.unpack_from("<ii", data, off + opidx + j * 8) for j in range(max(0, numops))]
         ir.flexrules.append(_FlexRuleIR(flex, ops))
 
+    for i in range(max(0, numikchains)):
+        off = ikchainindex + i * 0x0C
+        nidx, ltype, nlinks, lidx = struct.unpack_from("<ihhi", data, off)
+        links: List[Tuple[int, Vec3]] = []
+        for j in range(max(0, nlinks)):
+            b, kx, ky, kz = struct.unpack_from("<i3f", data, off + lidx + j * 16)
+            links.append((b, (kx, ky, kz)))
+        ir.ikchains.append(_IKChainIR(read_rel_cstring(data, off, nidx), ltype, links))
+
     for i in range(max(0, numiklocks)):
         off = iklockindex + i * 0x0C
         ch, pw, qw = struct.unpack_from("<iff", data, off)
@@ -570,6 +581,7 @@ def _parse_mdl_pc(data: bytes) -> _MdlIR:
     numflexdesc, flexdescindex = struct.unpack_from("<2i", data, 0x104)
     numflexctrl, flexctrlindex = struct.unpack_from("<2i", data, 0x10C)
     numflexrules, flexruleindex = struct.unpack_from("<2i", data, 0x114)
+    numikchains, ikchainindex = struct.unpack_from("<2i", data, 0x11C)
     nummouths, mouthindex = struct.unpack_from("<2i", data, 0x124)
     numposeparams, poseparamindex = struct.unpack_from("<2i", data, 0x12C)
     surfacepropindex, keyvalueindex, keyvaluesize = struct.unpack_from("<3i", data, 0x134)
@@ -751,6 +763,15 @@ def _parse_mdl_pc(data: bytes) -> _MdlIR:
         flex, numops, opidx = struct.unpack_from("<3i", data, off)
         ops = [struct.unpack_from("<2i", data, off + opidx + j * 8) for j in range(max(0, numops))]
         ir.flexrules.append(_FlexRuleIR(flex, ops))
+
+    for i in range(max(0, numikchains)):
+        off = ikchainindex + i * 16
+        nidx, ltype, nlinks, lidx = struct.unpack_from("<4i", data, off)
+        links = []
+        for j in range(max(0, nlinks)):
+            b, kx, ky, kz = struct.unpack_from("<i3f", data, off + lidx + j * 28)
+            links.append((b, (kx, ky, kz)))
+        ir.ikchains.append(_IKChainIR(read_rel_cstring(data, off, nidx), ltype, links))
 
     for i in range(max(0, numiklocks)):
         off = iklockindex + i * 28
@@ -1030,6 +1051,20 @@ def _serialize_mdl(
         else:
             struct.pack_into("<3i", buf, off, fr.flex, len(fr.ops), op_base - off)
 
+    ikchain_stride = 0x0C if to_xbox else 16
+    iklink_stride = 16 if to_xbox else 28
+    ikchain_off = alloc(len(ir.ikchains) * ikchain_stride)
+    for i, ch in enumerate(ir.ikchains):
+        off = ikchain_off + i * ikchain_stride
+        patch_str(off, off, ch.name)
+        l_base = alloc(len(ch.links) * iklink_stride)
+        for j, (b, kd) in enumerate(ch.links):
+            struct.pack_into("<i3f", buf, l_base + j * iklink_stride, b, *kd)
+        if to_xbox:
+            struct.pack_into("<2hi", buf, off + 4, ch.linktype, len(ch.links), l_base - off)
+        else:
+            struct.pack_into("<3i", buf, off + 4, ch.linktype, len(ch.links), l_base - off)
+
     iklock_stride = 0x0C if to_xbox else 28
     iklock_off = alloc(len(ir.iklocks) * iklock_stride)
     for i, lk in enumerate(ir.iklocks):
@@ -1125,7 +1160,7 @@ def _serialize_mdl(
         struct.pack_into("<2h2i", buf, 0x48, len(anims), len(seqs), anim_off, seq_off)
         struct.pack_into("<2I2hi", buf, 0x5C, pack_8_24(len(ir.textures), tex_off), pack_8_24(len(ir.cdtextures), cdtex_off), numskinref, numskinfam, skin_off)
         struct.pack_into("<3Ii", buf, 0x6C, pack_8_24(len(ir.bodyparts), bp_off), pack_8_24(len(ir.attachments), att_off), pack_8_24(0, bp_off), bp_off)
-        struct.pack_into("<6I", buf, 0x7C, pack_8_24(len(ir.flexdescs), fdesc_off), pack_8_24(len(ir.flexcontrollers), fctrl_off), pack_8_24(len(ir.flexrules), frule_off), pack_8_24(0, iklock_off), pack_8_24(len(ir.mouths), mouth_off), pack_8_24(len(ir.poseparams), pose_off))
+        struct.pack_into("<6I", buf, 0x7C, pack_8_24(len(ir.flexdescs), fdesc_off), pack_8_24(len(ir.flexcontrollers), fctrl_off), pack_8_24(len(ir.flexrules), frule_off), pack_8_24(len(ir.ikchains), ikchain_off), pack_8_24(len(ir.mouths), mouth_off), pack_8_24(len(ir.poseparams), pose_off))
         struct.pack_into("<2i", buf, 0x98, kv_off, kv_size)
         struct.pack_into("<IfII", buf, 0xA0, pack_8_24(len(ir.iklocks), iklock_off), ir.mass, ir.contents, pack_8_24(len(ir.includemodels), inc_off))
         struct.pack_into("<I", buf, 0xB8, pack_8_24(len(ablocks), ablock_off if ablocks else tex_off, signed_count=False))
@@ -1141,7 +1176,7 @@ def _serialize_mdl(
         struct.pack_into("<4i", buf, 0xB4, len(anims), anim_off, len(seqs), seq_off)
         struct.pack_into("<7i", buf, 0xCC, len(ir.textures), tex_off, len(ir.cdtextures), cdtex_off, numskinref, numskinfam, skin_off)
         struct.pack_into("<4i", buf, 0xE8, len(ir.bodyparts), bp_off, len(ir.attachments), att_off)
-        struct.pack_into("<12i", buf, 0x104, len(ir.flexdescs), fdesc_off, len(ir.flexcontrollers), fctrl_off, len(ir.flexrules), frule_off, 0, iklock_off, len(ir.mouths), mouth_off, len(ir.poseparams), pose_off)
+        struct.pack_into("<12i", buf, 0x104, len(ir.flexdescs), fdesc_off, len(ir.flexcontrollers), fctrl_off, len(ir.flexrules), frule_off, len(ir.ikchains), ikchain_off, len(ir.mouths), mouth_off, len(ir.poseparams), pose_off)
         struct.pack_into("<2i", buf, 0x138, kv_off, kv_size)
         struct.pack_into("<2ifI2i", buf, 0x140, len(ir.iklocks), iklock_off, ir.mass, ir.contents, len(ir.includemodels), inc_off)
         struct.pack_into("<2i", buf, 0x160, len(ablocks), ablock_off)
