@@ -74,7 +74,7 @@ python -m source_xbox_og validate "D:\XBhl2\Extract\root\models"
 python -m source_xbox_og xbox2pc "D:\XBhl2\Extract\root\models\alyx.mdl" -o out_pc/
 ```
 
-### Convert PC v44–v48 (HL2 / EP1 / EP2 / Portal 1) → Xbox v47 + MareTF `.vtf` → `.xtf`
+### Convert PC v44–v49 (HL2 / EP1 / EP2 / Portal 1 / TF2 / L4D2) → Xbox v47 + MareTF `.vtf` → `.xtf`
 ```bash
 # Optional: set MARETF_PATH if maretf.exe is not in C:\Program Files\MareTF or PATH
 set MARETF_PATH=C:\Program Files\MareTF\maretf.exe
@@ -96,17 +96,18 @@ python -m source_xbox_og pc2xbox "models/buildables/sentry1.mdl" ^
     --materials-out "out_xbox\materials"
 ```
 
-## Conversion Highlights (PC v44–v48 → Xbox v47)
-- **Full skeletal animations**: Preserves inline `mstudioanim_t` RLE keyframe streams and sequence `animindexindex` blend grids, converts PC v45+ `STUDIO_ANIM_RAWROT2` (`Quaternion64`) to Xbox `STUDIO_ANIM_RAWROT` (`Quaternion48`), and automatically flattens PC v45+ sectioned animations (`sectionframes > 0`) into single Xbox-compatible RLE streams.
-- **High-poly mesh auto-splitting**: Automatically splits any `.dx80/.dx90.vtx` `StripGroup` exceeding Xbox's signed `int16` limit (`32,767` indices/verts) into multiple valid StripGroups with zero triangle loss (e.g. Portal's GLaDOS at 56,580 indices and Rocket Sentry at 46,230 indices).
+## Conversion Highlights (PC v44–v49 → Xbox v47)
+- **Full skeletal animations & IK**: Preserves inline `mstudioanim_t` RLE keyframe streams, sequence `animindexindex` blend grids, and `mstudioikchain_t`/`mstudioiklink_t` (12B/16B Xbox <-> 16B/28B PC), converts PC v45+ `STUDIO_ANIM_RAWROT2` (`Quaternion64`) to Xbox `STUDIO_ANIM_RAWROT` (`Quaternion48`), and automatically flattens PC v45+ sectioned animations (`sectionframes > 0`) into single Xbox-compatible RLE streams.
+- **High-poly & DX9 bone auto-splitting**: Automatically splits any `.dx80/.dx90.vtx` `StripGroup` exceeding Xbox's signed `int16` limit (`32,767` indices/verts) **or** NV2A's `47`-bone hardware skinning limit (e.g. PC DX9's 53-bone L4D2 Coach/Tank strips) into multiple valid StripGroups with zero triangle or weight loss.
 - **Orange Box `$staticprop` promotion**: Automatically promotes `numBones == 0` strips to 1 bone + `(0, 0)` bone state change for Xbox `StudioRender`.
+- **Direct Steam VPK support**: Pass `--vpk <game_dir>` (or `*_dir.vpk`) to read models, `.vmt`s, and `.vtf`s directly from TF2, L4D2, Portal, HL2, CS:S, etc. without extracting.
 - **MareTF `.vtf` → `.xtf` + `.vmt` sanitizer**: Pass `--materials-root` / `--materials-out` (and optionally `--maretf` or `MARETF_PATH`) to convert referenced materials and textures in one step.
 - **Tester note (model swapping)**: Source Engine loads `.mdl`/`.phx` from the entity's model path, but loads `.vvd` and `.xbox.vtx` from the internal `studiohdr_t::name` path stored inside the `.mdl`. Keep converted models at their original relative `models/<subpath>/` path!
 
 ## Roadmap
 - [x] Reverse-engineer MDL v47, VVD v4, `.xbox.vtx` v7, `.ani` v47, and `.phx` structs from `hl2d_xbox.xbe`
 - [x] Full Python parser & corpus validator (`2172` MDL, `2134` VVD, `2134` VTX, `164` ANI, `1939` PHX — 0 errors)
-- [x] Bidirectional converter (`.mdl`, `.vvd`, `.xbox.vtx <-> .dx80/.dx90.vtx`, `.ani`, `.phx <-> .phy`) + MareTF `.vtf <-> .xtf` pipeline
-- [x] Live in-game verification with animated Portal 1 (v44–v48) models (GLaDOS, Turrets, Companion Cube, Box Dropper, Elevator Doors, etc.)
-- [ ] Test & harden against TF2 / EP2 / L4D (v48–v49) advanced assets & facial flexes
+- [x] Bidirectional converter (`.mdl`, `.vvd`, `.xbox.vtx <-> .dx80/.dx90.vtx`, `.ani`, `.phx <-> .phy`) + MareTF `.vtf <-> .xtf` + pure-stdlib VPK v1/v2 reader
+- [x] Live in-game verification across HL2 PC 2004 (v44), Portal 1 (v44–v48), TF2 (v48), and Left 4 Dead 2 (v49)
+- [ ] Map `EyeRefract` → `Eyes` and strip unknown TF2/L4D2 material proxies in `sanitize_vmt_for_xbox`
 - [ ] Native `studiomdl` Xbox v47 compiler support
