@@ -34,7 +34,14 @@ _VMT_TEX_KEYS = (
     "$dudvmap",
 )
 
-# Orange Box / Source 2007+ shader parameters unsupported by Xbox 2005 shaders
+# Newer Source shaders that Original Xbox HL2 (2005) does not implement
+_XBOX_SHADER_REMAP = {
+    "character": "VertexLitGeneric",
+    "customweapon": "VertexLitGeneric",
+    "eyerefract": "Eyes",
+}
+
+# Orange Box / Source 2007+ / CS:GO shader parameters unsupported by Xbox 2005 shaders
 _XBOX_STRIP_VMT_KEYS = (
     "$phong",
     "$phongexponent",
@@ -42,16 +49,35 @@ _XBOX_STRIP_VMT_KEYS = (
     "$phongboost",
     "$phongfresnelranges",
     "$phongalbedotint",
+    "$phongalbedoboost",
     "$phongtint",
+    "$phongwarptexture",
     "$rimlight",
     "$rimlightexponent",
     "$rimlightboost",
+    "$rimlightalbedo",
+    "$rimlighttint",
+    "$rimmask",
+    "$fakerimtint",
+    "$fakerimboost",
     "$selfillumfresnel",
     "$selfillumfresnelminmaxexp",
     "$selfillumtint",
     "$ambientocclusion",
+    "$ambientreflectionboost",
     "$lightwarptexture",
     "$cloakpassenabled",
+    "$masks1",
+    "$masks2",
+    "$fresnelrangestexture",
+    "$warpindex",
+    "$shadowsaturation",
+    "$shadowsaturationbounds",
+    "$shadowcontrast",
+    "$shadowtint",
+    "$shadowrimboost",
+    "$envmaplightscale",
+    "$basealphaenvmask",
 )
 
 
@@ -104,15 +130,36 @@ def convert_texture_with_maretf(
 
 
 def sanitize_vmt_for_xbox(vmt_text: str) -> str:
-    """Strip Orange Box / Source 2007+ shader parameters that Original Xbox HL2 does not support."""
+    """Remap unsupported Source 2007+/CS:GO shaders and strip unsupported parameters for Xbox 2005 HL2."""
+    # In 2005 Source, $basealphaenvmapmask / CS:GO $basealphaenvmask is ignored when $bumpmap
+    # is present, turning the surface into 100% unmasked chrome. Strip $envmap in that case.
+    lower_text = vmt_text.lower()
+    has_bump = "$bumpmap" in lower_text or "$normalmap" in lower_text
+    has_base_mask = "$basealphaenvmapmask" in lower_text or "$basealphaenvmask" in lower_text
+    has_norm_mask = "$normalmapalphaenvmapmask" in lower_text
+    strip_unmasked_envmap = has_bump and has_base_mask and not has_norm_mask
+
     out_lines: List[str] = []
+    shader_seen = False
     for line in vmt_text.splitlines():
-        stripped = line.strip().lower()
+        code = line.split("//", 1)[0].strip()
+        if not shader_seen and code:
+            shader_seen = True
+            unquoted = code.strip('"').strip().lower()
+            if unquoted in _XBOX_SHADER_REMAP:
+                out_lines.append(f'"{_XBOX_SHADER_REMAP[unquoted]}"')
+                continue
+        stripped = code.lower()
         skip = False
         for key in _XBOX_STRIP_VMT_KEYS:
             if stripped.startswith(key) or stripped.startswith(f'"{key}"'):
                 skip = True
                 break
+        if not skip and strip_unmasked_envmap:
+            for key in ("$envmap", "$basealphaenvmapmask"):
+                if stripped.startswith(key) or stripped.startswith(f'"{key}"'):
+                    skip = True
+                    break
         if not skip:
             out_lines.append(line)
     return "\n".join(out_lines) + "\n"

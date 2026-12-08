@@ -1199,6 +1199,8 @@ def pc_mdl_to_xbox(
     data: bytes,
     new_checksum: int | None = None,
     override_animblocks: List[Tuple[int, int]] | None = None,
+    override_ir: _MdlIR | None = None,
 ) -> bytes:
-    """Convert a PC Source 2004/2006 MDL v44 file to Original Xbox MDL v47."""
-    return _serialize_mdl(_parse_mdl_pc(data), to_xbox=True, new_checksum=new_checksum, override_animblocks=override_animblocks)
+    """Convert a PC Source 2004-2009 MDL v44-v49 file to Original Xbox MDL v47."""
+    ir = override_ir if override_ir is not None else _parse_mdl_pc(data)
+    return _serialize_mdl(ir, to_xbox=True, new_checksum=new_checksum, override_animblocks=override_animblocks)

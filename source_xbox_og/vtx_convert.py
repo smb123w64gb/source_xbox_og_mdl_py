@@ -213,6 +213,111 @@ def _split_xbox_stripgroups(
             out.append(sg)
             continue
 
+        # Case 1: Only needs 47-bone splitting (fits in int16 verts/indices).
+        # Keep ALL vertices in ONE StripGroup (so sum(sg.num_verts) never exceeds
+        # mstudiomesh_t::numvertices and cannot overflow Xbox's per-mesh VB heap).
+        # Greedy 47-color the bone-triangle adjacency graph so no two bones in the
+        # same triangle ever share a hardware slot, rewrite each vertex ONCE, then
+        # emit multiple StripHeader_t strips sharing sg.verts with <= 47 bones each!
+        if sg.num_verts <= 32767 and sg.num_indices <= 32766 and needs_bone_split:
+            all_indices = struct.unpack_from(f"<{sg.num_indices}H", sg.indices_raw, 0)
+            # Build bone-triangle adjacency graph across all strips in this StripGroup
+            adj: Dict[int, set[int]] = {}
+            strip_infos = []
+            for st in sg.strips:
+                st_indices = all_indices[st.index_offset : st.index_offset + st.num_indices]
+                hw_to_bone = {hw: bid for hw, bid in st.bone_state_changes}
+                strip_infos.append((st, st_indices, hw_to_bone))
+                for t in range(0, len(st_indices) - 2, 3):
+                    tri_b: set[int] = set()
+                    for vi in (st_indices[t], st_indices[t + 1], st_indices[t + 2]):
+                        off = vi * 9
+                        nb = min(sg.verts_raw[off + 3], 3)
+                        for k in range(nb):
+                            tri_b.add(hw_to_bone.get(sg.verts_raw[off + 6 + k], sg.verts_raw[off + 6 + k]))
+                    for b in tri_b:
+                        s = adj.setdefault(b, set())
+                        s.update(tri_b)
+                        s.discard(b)
+
+            # Spread bones evenly across 0..max_bones-1 (pick least-used non-conflicting slot)
+            # so almost all bones get unique hardware slots -> minimal number of strips!
+            bone_color: Dict[int, int] = {}
+            color_usage = [0] * max_bones
+            color_ok = True
+            for b in sorted(adj.keys(), key=lambda x: len(adj[x]), reverse=True):
+                forbidden = {bone_color[nb] for nb in adj[b] if nb in bone_color}
+                c = min((s for s in range(max_bones) if s not in forbidden), key=lambda s: color_usage[s], default=None)
+                if c is None:
+                    color_ok = False
+                    break
+                bone_color[b] = c
+                color_usage[c] += 1
+
+            if color_ok:
+                new_verts = bytearray(sg.verts_raw)
+                vert_done: set[int] = set()
+                new_indices_all: List[int] = []
+                new_strips: List[_StripData] = []
+
+                for st, st_indices, hw_to_bone in strip_infos:
+                    cur_idx: List[int] = []
+                    cur_h2b: Dict[int, int] = {}
+
+                    def _flush_strip() -> None:
+                        nonlocal cur_idx, cur_h2b
+                        if not cur_idx:
+                            return
+                        ioff = len(new_indices_all)
+                        new_indices_all.extend(cur_idx)
+                        bsc = [(hw, orig_b) for hw, orig_b in sorted(cur_h2b.items())]
+                        new_strips.append(
+                            _StripData(
+                                num_indices=len(cur_idx),
+                                index_offset=ioff,
+                                num_verts=sg.num_verts,
+                                vert_offset=0,
+                                num_bones=st.num_bones,
+                                flags=st.flags,
+                                bone_state_changes=bsc,
+                            )
+                        )
+                        cur_idx = []
+                        cur_h2b = {}
+
+                    for t in range(0, len(st_indices) - 2, 3):
+                        i0, i1, i2 = st_indices[t], st_indices[t + 1], st_indices[t + 2]
+                        tri_map: Dict[int, int] = {}
+                        for vi in (i0, i1, i2):
+                            off = vi * 9
+                            nb = min(sg.verts_raw[off + 3], 3)
+                            for k in range(nb):
+                                ob = hw_to_bone.get(sg.verts_raw[off + 6 + k], sg.verts_raw[off + 6 + k])
+                                hw = bone_color[ob]
+                                tri_map[hw] = ob
+                                if vi not in vert_done:
+                                    new_verts[off + 6 + k] = hw & 0xFF
+                            vert_done.add(vi)
+
+                        # Flush strip if any hardware slot collides with a different bone
+                        if cur_idx and any(hw in cur_h2b and cur_h2b[hw] != ob for hw, ob in tri_map.items()):
+                            _flush_strip()
+                        cur_h2b.update(tri_map)
+                        cur_idx.extend((i0, i1, i2))
+                    _flush_strip()
+
+                out.append(
+                    _StripGroupData(
+                        num_verts=sg.num_verts,
+                        num_indices=len(new_indices_all),
+                        flags=sg.flags,
+                        verts_raw=bytes(new_verts),
+                        indices_raw=struct.pack(f"<{len(new_indices_all)}H", *new_indices_all),
+                        strips=new_strips,
+                    )
+                )
+                continue
+
         all_indices = struct.unpack_from(f"<{sg.num_indices}H", sg.indices_raw, 0)
         for st in sg.strips:
             st_indices = all_indices[st.index_offset : st.index_offset + st.num_indices]
@@ -489,9 +594,26 @@ def xbox_vtx_to_pc(data: bytes, new_checksum: int | None = None) -> bytes:
     return _serialize_vtx(_parse_vtx(data, is_xbox=True), to_xbox=False, new_checksum=new_checksum)
 
 
-def pc_vtx_to_xbox(data: bytes, new_checksum: int | None = None) -> bytes:
+def pc_vtx_to_xbox(
+    data: bytes,
+    new_checksum: int | None = None,
+    bone_remap: List[int] | None = None,
+) -> bytes:
     """Convert a PC .dx80.vtx / .dx90.vtx (v7) to Original Xbox .xbox.vtx (v7)."""
-    return _serialize_vtx(_parse_vtx(data, is_xbox=False), to_xbox=True, new_checksum=new_checksum)
+    ir = _parse_vtx(data, is_xbox=False)
+    if bone_remap is not None:
+        n_old = len(bone_remap)
+        for bp in ir.bodyparts:
+            for mo in bp.models:
+                for lod in mo.lods:
+                    for mesh in lod.meshes:
+                        for sg in mesh.strip_groups:
+                            for st in sg.strips:
+                                st.bone_state_changes = [
+                                    (hw, bone_remap[bid] if 0 <= bid < n_old else bid)
+                                    for hw, bid in st.bone_state_changes
+                                ]
+    return _serialize_vtx(ir, to_xbox=True, new_checksum=new_checksum)
 
 
 def convert_vtx_file(src: str | Path, dst: str | Path, to_xbox: bool, new_checksum: int | None = None) -> None:

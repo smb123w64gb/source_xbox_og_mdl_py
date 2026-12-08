@@ -214,6 +214,20 @@ def cmd_convert(
 
     mdl_ir = _parse_mdl_pc(raw_mdl) if to_xbox else _parse_mdl_xbox(raw_mdl)
     override_animblocks = None
+    raw_vvd = _read(".vvd") if _exists(".vvd") else None
+    bone_remap: List[int] | None = None
+
+    if to_xbox and len(mdl_ir.bones) > 80:
+        from .bone_prune import compute_bone_remap, remap_mdl_ir_bones, remap_vvd_bones
+
+        orig_nb = len(mdl_ir.bones)
+        res = compute_bone_remap(mdl_ir, raw_vvd, max_bones=80)
+        if res is not None:
+            bone_remap, kept = res
+            remap_mdl_ir_bones(mdl_ir, bone_remap, kept)
+            if raw_vvd is not None:
+                raw_vvd = remap_vvd_bones(raw_vvd, bone_remap)
+            print(f"Pruned bones: {orig_nb} -> {len(mdl_ir.bones)} (Xbox MAXSTUDIOBONES=80)")
 
     if _exists(".ani"):
         raw_ani = _read(".ani")
@@ -223,7 +237,7 @@ def cmd_convert(
         print(f"Wrote {dst_ani} ({len(raw_ani)} -> {len(out_ani)} bytes)")
 
     out_mdl = (
-        pc_mdl_to_xbox(raw_mdl, override_animblocks=override_animblocks)
+        pc_mdl_to_xbox(raw_mdl, override_animblocks=override_animblocks, override_ir=mdl_ir if bone_remap else None)
         if to_xbox
         else xbox_mdl_to_pc(raw_mdl, override_animblocks=override_animblocks)
     )
@@ -231,8 +245,7 @@ def cmd_convert(
     dst_mdl.write_bytes(out_mdl)
     print(f"Wrote {dst_mdl} ({len(raw_mdl)} -> {len(out_mdl)} bytes)")
 
-    if _exists(".vvd"):
-        raw_vvd = _read(".vvd")
+    if raw_vvd is not None:
         out_vvd = pc_vvd_to_xbox(raw_vvd) if to_xbox else xbox_vvd_to_pc(raw_vvd)
         dst_vvd = out_dir / f"{stem}.vvd"
         dst_vvd.write_bytes(out_vvd)
@@ -242,7 +255,7 @@ def cmd_convert(
         vtx_ext = next((ext for ext in (".dx80.vtx", ".dx90.vtx", ".sw.vtx") if _exists(ext)), None)
         if vtx_ext:
             raw_vtx = _read(vtx_ext)
-            out_vtx = pc_vtx_to_xbox(raw_vtx)
+            out_vtx = pc_vtx_to_xbox(raw_vtx, bone_remap=bone_remap)
             dst_vtx = out_dir / f"{stem}.xbox.vtx"
             dst_vtx.write_bytes(out_vtx)
             print(f"Wrote {dst_vtx} ({len(raw_vtx)} -> {len(out_vtx)} bytes)")
